@@ -1,0 +1,71 @@
+name: CargoVault B2B Logistics DevSecOps Security Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  secret-scan:
+    name: 1. Secret Detection (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan repository for hardcoded keys, JWT secrets, and PEMs
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  sast-and-sca:
+    name: 2. Python SAST (Bandit) & Dependency SCA (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies and security analyzers
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt bandit pip-audit
+      - name: Run Bandit SAST across crypto/, auth/, and network/
+        run: |
+          bandit -r crypto auth network -ll -f json -o bandit-report.json
+          bandit -r crypto auth network -ll
+      - name: Run Dependency Vulnerability Scan (pip-audit)
+        run: pip-audit -r requirements.txt
+
+  security-verification-tests:
+    name: 3. Automated Crypto, Auth, IDOR & Firewall Policy Tests
+    needs: [ secret-scan, sast-and-sca ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
+      - name: Execute Pytest Security Regression Suite
+        run: pytest -v tests/test_security_architecture.py
+
+  iac-and-container-scan:
+    name: 4. IaC & Config Vulnerability Scan (Trivy)
+    needs: security-verification-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan Terraform Security Groups & Network Configs
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: ./network
+          severity: CRITICAL,HIGH
+          exit-code: "1"

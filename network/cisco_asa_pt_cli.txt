@@ -1,0 +1,72 @@
+! ============================================================================
+! Cisco Packet Tracer 9.0.1 (ASA 5506-X) Ready-to-Paste CLI Configuration
+! Project: B2B Logistics & Supply Chain Management Portal (CargoVault)
+! Verified against Packet Tracer 9.0.1 `5506_9.6.html` command reference
+! ============================================================================
+enable
+configure terminal
+hostname CARGOVAULT-ASA
+
+! --- 1. Configure Routed Interfaces & Security Levels ---
+interface GigabitEthernet1/1
+ nameif outside
+ security-level 0
+ ip address 203.0.113.1 255.255.255.0
+ no shutdown
+exit
+
+interface GigabitEthernet1/2
+ nameif dmz
+ security-level 50
+ ip address 172.16.10.1 255.255.255.0
+ no shutdown
+exit
+
+interface GigabitEthernet1/3
+ nameif app
+ security-level 80
+ ip address 10.10.20.1 255.255.255.0
+ no shutdown
+exit
+
+interface GigabitEthernet1/4
+ nameif data
+ security-level 100
+ ip address 10.10.30.1 255.255.255.0
+ no shutdown
+exit
+
+! --- 2. Network Objects & Static NAT (DMZ WAF VIP 203.0.113.10 -> 172.16.10.10) ---
+object network OBJ_DMZ_WAF
+ host 172.16.10.10
+ nat (dmz,outside) static 203.0.113.10
+exit
+
+! --- 3. Extended Access Control Lists ---
+! Block External Laptop / Threat Actor from reaching Internal Customs DB (:5432) or App/Data subnets
+access-list OUTSIDE_IN extended deny tcp any host 10.10.30.10 eq 5432
+access-list OUTSIDE_IN extended deny ip any 10.10.20.0 255.255.255.0
+access-list OUTSIDE_IN extended deny ip any 10.10.30.0 255.255.255.0
+access-list OUTSIDE_IN extended permit tcp any host 172.16.10.10 eq 443
+access-list OUTSIDE_IN extended permit tcp any host 172.16.10.10 eq 80
+access-list OUTSIDE_IN extended deny ip any any
+
+! DMZ -> App Zone ONLY (DMZ cannot reach Data Zone Customs DB directly!)
+access-list DMZ_IN extended deny ip any 10.10.30.0 255.255.255.0
+access-list DMZ_IN extended permit tcp host 172.16.10.10 10.10.20.0 255.255.255.0 eq 8443
+access-list DMZ_IN extended permit tcp host 172.16.10.10 10.10.20.0 255.255.255.0 eq 443
+access-list DMZ_IN extended deny ip any any
+
+! App Zone -> Data Zone Customs DB & KMS
+access-list APP_IN extended permit tcp 10.10.20.0 255.255.255.0 host 10.10.30.10 eq 5432
+access-list APP_IN extended permit tcp 10.10.20.0 255.255.255.0 host 10.10.30.20 eq 8200
+access-list APP_IN extended permit icmp 10.10.20.0 255.255.255.0 host 10.10.30.10
+access-list APP_IN extended deny ip any any
+
+! Apply ACLs to interfaces
+access-group OUTSIDE_IN in interface outside
+access-group DMZ_IN in interface dmz
+access-group APP_IN in interface app
+
+end
+write memory
